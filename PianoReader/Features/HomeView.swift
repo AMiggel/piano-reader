@@ -14,6 +14,9 @@ struct HomeView: View {
     /// Sin piano: solo ritmo y teoría (hasta el grado actual).
     @State private var withoutPiano = false
     @State private var trainingGrade: Int?
+    /// Entrenamiento de lectura: mano elegida y nombres en las notas.
+    @AppStorage("trainingHand") private var trainingHand = ClefChoice.treble.rawValue
+    @AppStorage("trainingNames") private var trainingNames = false
 
     private var levels: [Level] { Level.ordered }
     private var currentNumber: Int { progress.currentLevel }
@@ -117,7 +120,7 @@ struct HomeView: View {
             if kind == .quiz {
                 QuizView(grade: grade)
             } else if let level = Level.training(kind, grade: grade) {
-                PracticeView(settings: level.settings(from: store.settings))
+                PracticeView(settings: kind == .reading ? readingTraining(level) : level.settings(from: store.settings))
             }
         case .custom:
             PracticeView(settings: store.settings)
@@ -126,6 +129,24 @@ struct HomeView: View {
                 PracticeView(settings: Self.pieceSettings(piece, from: store.settings), piece: piece)
             }
         }
+    }
+
+    /// Lectura del grado con la mano y los nombres que elegiste.
+    private func readingTraining(_ level: Level) -> PracticeSettings {
+        var settings = level.settings(from: store.settings)
+        let hand = ClefChoice(rawValue: trainingHand) ?? .treble
+        settings.clef = hand
+        if hand != .both {
+            settings.handsAlternate = false
+            settings.simpleAccompaniment = false
+        } else if level.clef != .both {
+            // La lección era de una mano: a las dos, alternadas en el Grado 1 y con acompañamiento sencillo después.
+            settings.handsAlternate = level.grade == 1
+            settings.simpleAccompaniment = level.grade > 1
+        }
+        settings.display = trainingNames ? .both : .staff
+        settings.namesFirst = 0
+        return settings
     }
 
     /// Repertorio libre: la obra a 60, con las dos manos.
@@ -232,6 +253,12 @@ struct HomeView: View {
                     Label("Grado \(grade)", systemImage: "chevron.up.chevron.down").font(.subheadline)
                 }
             }
+            Picker("Mano", selection: $trainingHand) {
+                ForEach(ClefChoice.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            Toggle("Mostrar el nombre en las notas", isOn: $trainingNames)
+                .font(.subheadline)
             HStack(spacing: 10) {
                 trainingButton(.reading, "Lectura")
                 trainingButton(.rhythm, "Ritmo")
