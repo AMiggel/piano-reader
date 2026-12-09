@@ -47,8 +47,8 @@ struct Level: Identifiable {
     /// Un solo camino de lecciones, de menos a más: lectura (Czerny, 1–16) y ritmo (101–110) intercalados.
     /// No hay que elegir nada: se sigue en orden y cada lección abre la siguiente.
     static let path: [(difficulty: Difficulty, levels: [Int])] = [
-        (.beginner, [101, 1, 2, 102, 3]),
-        (.beginnerPlus, [4, 103, 5, 6, 104]),
+        (.beginner, [101, 1, 2, 102]), // una mano a la vez: nada de dos manos en Principiante
+        (.beginnerPlus, [3, 4, 103, 5, 6, 104]),
         (.intermediate, [105, 106, 107, 7, 8, 9]),
         (.intermediatePlus, [10, 11, 108, 12, 13]),
         (.advanced, [109, 14, 15, 110, 16]),

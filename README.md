@@ -24,8 +24,8 @@ En Xcode elige tu Team en Signing. Bundle id: `com.amiguel.pianoreader`.
 
 La pantalla principal es un solo camino de 26 lecciones, sin nada que elegir: se sigue en orden con "Continuar". Está dividido en cinco niveles de dificultad y mezcla lectura (las 16 unidades de Czerny) con ritmo (10 lecciones):
 
-- **Principiante:** ritmo 1, unidades 1–2, ritmo 2, unidad 3.
-- **Principiante avanzado:** unidad 4, ritmo 3, unidades 5–6, ritmo 4.
+- **Principiante:** ritmo 1, unidades 1–2 (una mano a la vez), ritmo 2. Nada de dos manos.
+- **Principiante avanzado:** unidades 3–4 (aquí se juntan las manos), ritmo 3, unidades 5–6, ritmo 4.
 - **Intermedio:** ritmo 5–7, unidades 7–9.
 - **Intermedio avanzado:** unidades 10–11, ritmo 8, unidades 12–13.
 - **Avanzado:** ritmo 9, unidades 14–15, ritmo 10, unidad 16.
