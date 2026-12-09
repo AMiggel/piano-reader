@@ -22,6 +22,8 @@ struct HomeView: View {
         /// Práctica libre o de ritmo con la dificultad elegida.
         var practice: Difficulty? = nil
         var rhythm = false
+        /// Principiante: esta sesión con la mano izquierda (se alterna).
+        var leftHand = false
     }
 
     /// Qué práctica pidió la dificultad (lectura o ritmo).
@@ -71,7 +73,7 @@ struct HomeView: View {
             .navigationDestination(item: $started) { start in
                 if let difficulty = start.practice {
                     PracticeView(settings: start.rhythm ? difficulty.rhythmSettings(from: store.settings)
-                                                        : difficulty.readingSettings(from: store.settings))
+                                                        : difficulty.readingSettings(from: store.settings, leftHand: start.leftHand))
                         .id(start.id)
                 } else if let number = start.level, let level = Level.number(number) {
                     PracticeView(settings: level.settings(from: store.settings), level: number,
@@ -161,7 +163,12 @@ struct HomeView: View {
             ForEach(Difficulty.allCases, id: \.self) { difficulty in
                 Button(difficulty.name) {
                     pending = nil
-                    started = Start(level: nil, practice: difficulty, rhythm: kind == .rhythm)
+                    // Principiante alterna la mano en cada sesión de lectura.
+                    let left = UserDefaults.standard.bool(forKey: "beginnerLeftHand")
+                    if kind == .reading && difficulty == .beginner {
+                        UserDefaults.standard.set(!left, forKey: "beginnerLeftHand")
+                    }
+                    started = Start(level: nil, practice: difficulty, rhythm: kind == .rhythm, leftHand: left)
                 }
             }
             Button("Cancelar", role: .cancel) {}

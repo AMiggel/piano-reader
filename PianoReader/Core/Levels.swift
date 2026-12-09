@@ -288,8 +288,11 @@ enum Difficulty: Int, CaseIterable {
 
 extension Difficulty {
     /// Práctica libre de lectura: lo de la última unidad de lectura de este nivel (todo lo anterior incluido).
-    func readingSettings(from base: PracticeSettings) -> PracticeSettings {
-        let unit = [Difficulty.beginner: 3, .beginnerPlus: 6, .intermediate: 9, .intermediatePlus: 13, .advanced: 16][self] ?? 3
+    /// `leftHand`: en Principiante, qué mano toca esta sesión.
+    func readingSettings(from base: PracticeSettings, leftHand: Bool = false) -> PracticeSettings {
+        // Principiante: una mano por sesión (derecha y luego izquierda, alternando), nunca las dos juntas.
+        var unit = [Difficulty.beginner: 1, .beginnerPlus: 6, .intermediate: 9, .intermediatePlus: 13, .advanced: 16][self] ?? 1
+        if self == .beginner { unit = leftHand ? 2 : 1 }
         var settings = Level.number(unit)?.settings(from: base) ?? base
         settings.level = 0
         settings.sessionLength = 20
