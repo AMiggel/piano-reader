@@ -1,25 +1,19 @@
 import Foundation
 import Observation
 
-/// Progreso de las unidades. Cada unidad tiene práctica (0–3 estrellas) y una evaluación final con una obra
-/// del libro (0–3 estrellas). La evaluación se abre con 1 estrella de práctica; la unidad siguiente,
-/// al aprobar la evaluación (o con 1 estrella de práctica si la unidad no tiene obra).
+/// Progreso del camino: estrellas (0–3) por lección. Una lección se aprueba con 1 estrella
+/// (las llaves tonales, con ✔ al completarlas) y eso abre la siguiente.
 @Observable
 final class ProgressStore {
-    /// Claves nuevas al pasar a las unidades de Czerny: las estrellas de los niveles anteriores no aplican.
-    private static let key = "czernyStars"
-    private static let examKey = "czernyExams"
+    /// Clave nueva para el camino de 8 grados: el progreso del camino anterior (Czerny) no aplica.
+    private static let key = "gradePathStars"
 
     private(set) var stars: [Int: Int] {
         didSet { Self.save(stars, Self.key) }
     }
-    private(set) var exams: [Int: Int] {
-        didSet { Self.save(exams, Self.examKey) }
-    }
 
     init() {
         stars = Self.load(Self.key)
-        exams = Self.load(Self.examKey)
     }
 
     private static func save(_ value: [Int: Int], _ key: String) {
@@ -32,19 +26,19 @@ final class ProgressStore {
         return saved
     }
 
-    /// Estrellas de práctica según los ejercicios perfectos de una sesión completa.
-    static func stars(cleanRatio: Double) -> Int {
-        switch cleanRatio {
-        case 0.95...: 3
-        case 0.8...: 2
-        case 0.6...: 1
+    /// Estrellas de ritmo, teoría y lectura según el % de puntos de la sesión.
+    static func stars(ratio: Double) -> Int {
+        switch ratio {
+        case 0.96...: 3
+        case 0.875...: 2
+        case 0.75...: 1
         default: 0
         }
     }
 
-    /// Estrellas de la evaluación según las notas tocadas bien en toda la obra.
-    static func examStars(accuracy: Double) -> Int {
-        switch accuracy {
+    /// Estrellas del examen de grado según la nota ponderada (15% teoría, 35% primera vista, 50% obra).
+    static func examStars(score: Double) -> Int {
+        switch score {
         case 0.97...: 3
         case 0.9...: 2
         case 0.8...: 1
@@ -52,24 +46,15 @@ final class ProgressStore {
         }
     }
 
-    static let passText = "Para pasar: 60% de ejercicios perfectos (★), 80% (★★), 95% (★★★)."
-    static let examPassText = "Para aprobar: 80% de notas bien (★), 90% (★★), 97% (★★★)."
+    static let passText = "Para pasar: 75% de los puntos (★), 88% (★★), 96% (★★★)."
+    static let examPassText = "Para aprobar el grado: 80% (★), 90% (★★), 97% (★★★)."
 
     func stars(for level: Int) -> Int { stars[level] ?? 0 }
-    func examStars(for level: Int) -> Int { exams[level] ?? 0 }
 
-    func hasExam(_ level: Int) -> Bool { Level.number(level)?.pieceData != nil }
-
-    func isExamUnlocked(_ level: Int) -> Bool { stars(for: level) > 0 }
-
-    /// Unidad terminada: evaluación aprobada (o práctica con estrella si no tiene obra).
-    func isPassed(_ level: Int) -> Bool {
-        hasExam(level) ? examStars(for: level) > 0 : stars(for: level) > 0
-    }
+    func isPassed(_ level: Int) -> Bool { stars(for: level) > 0 }
 
     func isUnlocked(_ level: Int) -> Bool {
-        // Lo que ya tiene estrellas sigue abierto (progreso de antes de ordenar el camino).
-        if stars(for: level) > 0 || examStars(for: level) > 0 { return true }
+        if isPassed(level) { return true }
         guard let previous = Level.previous(before: level) else { return true } // la primera está abierta
         return isPassed(previous.number)
     }
@@ -80,35 +65,25 @@ final class ProgressStore {
             ?? Level.ordered.last?.number ?? 1
     }
 
-    var totalStars: Int { stars.values.reduce(0, +) + exams.values.reduce(0, +) }
-    var maxStars: Int { Level.ordered.reduce(0) { $0 + 3 + (hasExam($1.number) ? 3 : 0) } }
+    var currentGrade: Int { Level.number(currentLevel)?.grade ?? 1 }
 
-    /// Guarda el mejor resultado de práctica. Devuelve true si con esto se abrió algo nuevo
-    /// (la evaluación, o la unidad siguiente si no hay evaluación).
+    /// Las llaves tonales no dan estrellas (✔).
+    var totalStars: Int {
+        stars.filter { Level.number($0.key)?.kind != .key }.values.reduce(0, +)
+    }
+    var maxStars: Int { Level.ordered.filter { $0.kind != .key }.count * 3 }
+
+    /// Guarda el mejor resultado. Devuelve true si con esto se abrió la lección siguiente.
     @discardableResult
     func record(level: Int, stars earned: Int) -> Bool {
         let next = Level.next(after: level)?.number
-        let before = (isExamUnlocked(level), next.map(isUnlocked) ?? true)
+        let before = next.map(isUnlocked) ?? true
         if earned > stars(for: level) { stars[level] = earned }
-        let after = (isExamUnlocked(level), next.map(isUnlocked) ?? true)
-        return (!before.0 && after.0) || (!before.1 && after.1)
+        let after = next.map(isUnlocked) ?? true
+        return !before && after
     }
-
-    /// Guarda el mejor resultado de la evaluación. Devuelve true si se abrió la unidad siguiente.
-    @discardableResult
-    func recordExam(level: Int, stars earned: Int) -> Bool {
-        guard let next = Level.next(after: level)?.number else {
-            if earned > examStars(for: level) { exams[level] = earned }
-            return false
-        }
-        let wasUnlocked = isUnlocked(next)
-        if earned > examStars(for: level) { exams[level] = earned }
-        return !wasUnlocked && isUnlocked(next)
-    }
-
 
     func reset() {
         stars = [:]
-        exams = [:]
     }
 }

@@ -78,16 +78,15 @@ struct HarmonyPlan {
     }
 }
 
-extension KeySignature {
-    /// Letra de la tónica mayor (0 = C … 6 = B).
-    var tonicLetter: Int { ((fifths * 4) % 7 + 7) % 7 }
-}
 
 extension RhythmGenerator {
     /// Rango para leer: el del pentagrama más el espacio de arriba y el de abajo (sin líneas adicionales).
     func readingRange(_ clef: Clef) -> ClosedRange<Int> {
         let range = clef.range(ledgerLines: settings.ledgerLines)
-        return settings.ledgerLines ? range : (range.lowerBound - 1)...(range.upperBound + 1)
+        guard !settings.ledgerLines else { return range }
+        // Sin líneas adicionales: el pentagrama, el espacio de arriba y el de abajo, más el Do central (C4)
+        // en las dos claves y el Re4 en clave de fa (regla ABRSM de Grado 1).
+        return clef == .treble ? 28...(range.upperBound + 1) : (range.lowerBound - 1)...29
     }
 
     // MARK: - Melodía
@@ -105,7 +104,7 @@ extension RhythmGenerator {
             // La izquierda ocupa G3–A4: la derecha empieza en G4, como en los primeros números del libro.
             range = max(range.lowerBound, 32)...range.upperBound
         }
-        let window = handWindow(range: range, tonic: tonic)
+        let window = handWindow(range: range, tonic: tonic, anchor: clef == .treble ? 28 : 21)
         let beat = meter.beatTicks
         let kinds = settings.kinds.filter { $0 != .progression }
         let sounding = events.indices.filter { !events[$0].isRest }
@@ -189,7 +188,8 @@ extension RhythmGenerator {
     }
 
     /// Notas que alcanza la mano: cinco (sobre la tónica o la dominante), una octava sobre la tónica, o todo el rango.
-    private func handWindow(range: ClosedRange<Int>, tonic: Int) -> [Int] {
+    /// `anchor`: en cinco dedos, la posición sale sobre la tónica más cercana a esta nota (C4 en sol, C3 en fa).
+    private func handWindow(range: ClosedRange<Int>, tonic: Int, anchor: Int) -> [Int] {
         func starts(width: Int, degrees: Set<Int>) -> [Int] {
             stride(from: range.lowerBound, through: range.upperBound - width, by: 1)
                 .filter { degrees.contains((($0 - tonic) % 7 + 7) % 7) }
@@ -197,11 +197,15 @@ extension RhythmGenerator {
         let width: Int
         let degrees: Set<Int>
         switch settings.motion {
-        case .fixed: width = 4; degrees = [0, 4]
+        case .fixed: width = 4; degrees = [0]
         case .octave: width = 7; degrees = [0]
         case .free: return Array(range)
         }
         let options = starts(width: width, degrees: degrees)
+        // Cinco dedos: siempre la misma posición, sobre la tónica más cercana al Do central (o a C3 en fa).
+        if settings.motion == .fixed, let start = options.min(by: { abs($0 - anchor) < abs($1 - anchor) }) {
+            return Array(start...(start + width))
+        }
         let fallback = starts(width: min(width, range.count - 1), degrees: Set(0..<7))
         guard let start = (options.isEmpty ? fallback : options).randomElement() else { return Array(range) }
         return Array(start...(start + width))
@@ -228,6 +232,8 @@ extension RhythmGenerator {
 
     private func patterns(meter: Meter, features: Set<RhythmFeature>) -> [Pattern] {
         var list: [Pattern] = [.held]
+        // Acompañamiento sencillo (blancas y redondas) o compases irregulares: solo notas largas.
+        if settings.simpleAccompaniment || meter.isIrregular { return list }
         let duple = [Meter.twoFour, .fourFour, .twoTwo].contains(meter)
         if duple { list.append(.oomPah) }
         if meter == .threeFour { list.append(.waltz) }
@@ -325,7 +331,8 @@ extension RhythmGenerator {
                     else if features.contains(.long) && left >= 144 && (features.contains(.dotted) || meter.isCompound) { item = n(.half, dot: true) }
                     else if features.contains(.long) && left >= 96 { item = n(.half) }
                     else if left >= 72 && meter.isCompound { item = n(.quarter, dot: true) }
-                    else { item = n(.quarter) }
+                    else if left >= 48 { item = n(.quarter) }
+                    else { item = n(left >= 24 ? .eighth : .sixteenth) }
                     add(t, item, v, start: first)
                     first = false
                     t += item.ticks

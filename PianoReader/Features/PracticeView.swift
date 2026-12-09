@@ -16,22 +16,35 @@ struct PracticeView: View {
     /// Demostración en curso (para cortarla si se vuelve a tocar Escuchar).
     @State private var demoToken: UUID?
 
-    /// Obra de la evaluación final (nil = práctica).
+    /// Obra del examen (nil = práctica).
     private let piece: Piece?
+    /// Texto de cada paso (llave tonal).
+    private let captions: [String]
+    /// Parte de un examen: al terminar se entrega la nota (0…1) en vez de guardar estrellas.
+    private let onFinish: ((Double) -> Void)?
+    @AppStorage(SettingsStore.latencyKey) private var latencyMs = 0.0
 
-    init(settings: PracticeSettings, level: Int? = nil, piece: Piece? = nil) {
+    init(settings: PracticeSettings, level: Int? = nil, piece: Piece? = nil, steps: [KeyLessons.Step]? = nil,
+         onFinish: ((Double) -> Void)? = nil) {
         self.level = level
         self.piece = piece
+        self.onFinish = onFinish
+        captions = steps?.map(\.caption) ?? []
         // La obra entera en un solo ejercicio: se toca de corrido mientras la partitura avanza.
         let script = piece.map { $0.exercises(hands: settings.clef, chunk: 1_000, leftInBass: !settings.leftHandTreble) }
+            ?? steps?.map(\.exercise)
         _session = State(initialValue: PracticeSession(settings: settings, script: script))
     }
+
+    private var isKeyLesson: Bool { !captions.isEmpty }
 
     private var s: PracticeSettings { session.settings }
 
     var body: some View {
         Group {
-            if session.isFinished {
+            if session.isFinished && onFinish != nil {
+                ProgressView()
+            } else if session.isFinished {
                 ResultsView(session: session, level: level, outcome: levelOutcome, piece: piece)
             } else {
                 practice
@@ -40,12 +53,12 @@ struct PracticeView: View {
         .navigationTitle(session.isFinished ? "Resultados" : (piece.map { "No. \($0.number)" } ?? level.map { Level.label($0) } ?? "Práctica"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !session.isFinished && !s.rhythmOnly {
+            if !session.isFinished && !s.rhythmOnly && !isKeyLesson && onFinish == nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if session.isDemoPlaying { endDemo() }
                         session.setMetronome(!session.metronomeOn)
-                        if !session.metronomeOn, Level.number(level ?? 0)?.bpm != nil { eased = true }
+                        if !session.metronomeOn, Level.number(level ?? 0)?.usesMetronome == true { eased = true }
                         if session.metronomeOn { startMetronome() } else { metronome.stop() }
                     } label: {
                         Image(systemName: session.metronomeOn ? "metronome.fill" : "metronome")
@@ -68,8 +81,10 @@ struct PracticeView: View {
         .sensoryFeedback(.success, trigger: session.results.count)
         .onAppear {
             let session = session
-            midi.onNoteOn = { note, time in session.noteOn(note, at: time) }
-            midi.onNoteOff = { note, time in session.noteOff(note, at: time) }
+            // Latencia calibrada (Bluetooth MIDI): la nota se tocó antes de que llegara.
+            let latency = latencyMs / 1000
+            midi.onNoteOn = { note, time in session.noteOn(note, at: time - latency) }
+            midi.onNoteOff = { note, time in session.noteOff(note, at: time - latency) }
             metronome.onBeat = { _, time in session.beat(at: time) }
             startMetronome()
         }
@@ -87,7 +102,7 @@ struct PracticeView: View {
                 saveLevelResult()
             } else {
                 levelOutcome = nil
-                eased = !session.metronomeOn && Level.number(level ?? 0)?.bpm != nil
+                eased = !session.metronomeOn && Level.number(level ?? 0)?.usesMetronome == true
                 startMetronome()
             }
         }
@@ -110,7 +125,7 @@ struct PracticeView: View {
                 session.setMeter(meter) // compás distinto = ejercicio nuevo
                 if let info = Level.number(level ?? 0) {
                     // En un nivel el cambio vale solo para esta vez; más lento que el nivel = sin estrellas.
-                    if value < min(info.bpm ?? 0, before) { eased = true }
+                    if value < min(info.bpm ?? info.bpmRange?.lowerBound ?? 0, before) { eased = true }
                 } else {
                     store.settings.bpm = value
                     store.settings.meter = meter
@@ -123,7 +138,21 @@ struct PracticeView: View {
 
     /// Al terminar un nivel: estrellas si se completó la sesión sin facilitarlo.
     private func saveLevelResult() {
+        if let onFinish {
+            onFinish(!session.completed ? 0 : piece != nil ? session.noteAccuracy : session.pointsRatio)
+            return
+        }
         guard let level else { return }
+        if isKeyLesson {
+            guard session.completed else {
+                levelOutcome = LevelOutcome(stars: nil, unlocked: nil, note: "Toca todos los pasos para completar la llave.")
+                return
+            }
+            let opened = progress.record(level: level, stars: 3)
+            levelOutcome = LevelOutcome(stars: nil, unlocked: opened ? "Abriste \(Level.next(after: level)?.label ?? "la siguiente")" : nil,
+                                        note: "✔ Llave tonal completada")
+            return
+        }
         guard session.completed else {
             levelOutcome = LevelOutcome(stars: nil, unlocked: nil,
                                         note: piece != nil ? "Toca la obra hasta el final para aprobar." : "Termina la sesión completa para ganar estrellas.")
@@ -133,19 +162,11 @@ struct PracticeView: View {
             levelOutcome = LevelOutcome(stars: nil, unlocked: nil, note: "Sin estrellas: bajaste el tempo o apagaste el metrónomo.")
             return
         }
-        if piece != nil {
-            let stars = ProgressStore.examStars(accuracy: session.noteAccuracy)
-            let opened = progress.recordExam(level: level, stars: stars)
-            levelOutcome = LevelOutcome(stars: stars, unlocked: opened ? "Abriste la \(Level.next(after: level)?.label.lowercased() ?? "siguiente")" : nil,
-                                        note: "\(Int((session.noteAccuracy * 100).rounded()))% de notas bien. " + (stars == 0 ? ProgressStore.examPassText : ""))
-            return
-        }
-        let stars = ProgressStore.stars(cleanRatio: session.cleanRatio)
+        let stars = ProgressStore.stars(ratio: session.pointsRatio)
         let opened = progress.record(level: level, stars: stars)
-        let text: String? = !opened ? nil
-            : (progress.hasExam(level) ? "Abriste la evaluación final" : "Abriste la \(Level.next(after: level)?.label.lowercased() ?? "siguiente")")
-
-        levelOutcome = LevelOutcome(stars: stars, unlocked: text, note: stars == 0 ? ProgressStore.passText : nil)
+        let text: String? = opened ? "Abriste \(Level.next(after: level)?.label ?? "la siguiente")" : nil
+        levelOutcome = LevelOutcome(stars: stars, unlocked: text,
+                                    note: "\(Int((session.pointsRatio * 100).rounded()))% de los puntos. " + (stars == 0 ? ProgressStore.passText : ""))
     }
 
     private func startMetronome() {
@@ -218,6 +239,11 @@ struct PracticeView: View {
         VStack(spacing: 12) {
             scoreBar
             infoBar
+            if isKeyLesson {
+                Text(captions[min(max(session.scriptIndex, 0), captions.count - 1)])
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             TimelineView(.animation(paused: !session.metronomeOn && !session.isDemoPlaying)) { _ in
                 let now = PracticeSession.now()
@@ -230,10 +256,10 @@ struct PracticeView: View {
                             },
                             playhead: session.playheadTick(now: now),
                             ghosts: ghosts,
-                            naming: s.display == .both ? s.naming : nil,
+                            naming: s.display == .both || session.results.count < s.namesFirst ? s.naming : nil,
                             follow: piece != nil,
                             percussion: s.rhythmOnly,
-                            tempo: s.rhythmOnly || !s.tempoMarks.isEmpty
+                            tempo: s.rhythmOnly || s.variableTempo
                                 ? (mark: session.tempoMark.name, bpm: "\(s.meter.clickSymbol) = \(session.bpm)") : nil
                         )
                     }
@@ -245,6 +271,8 @@ struct PracticeView: View {
                         Group {
                             if session.isDemoPlaying {
                                 Text("Escuchando…")
+                            } else if let left = session.scanRemaining(now: now) {
+                                Text("Lee la partitura: \(left) s").foregroundStyle(.blue)
                             } else if !session.metronomeOn {
                                 Text("A tu ritmo")
                             } else if !session.hasStarted {
@@ -356,13 +384,13 @@ struct PracticeView: View {
                 }
             }
             Button { showTempo = true } label: {
-                Label("\(session.tempoMark.name) · \(session.bpm) BPM · \(s.meter.rawValue)", systemImage: "metronome")
+                Label("\(session.tempoMark.name) · \(s.meter.clickSymbol) = \(session.bpm) · \(s.meter.rawValue)", systemImage: "metronome")
                     .font(.caption.weight(.semibold))
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
             if !s.rhythmOnly {
-                Text("\(session.exercise.key.majorName) M")
+                Text(session.exercise.key.shortName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -514,10 +542,10 @@ struct ResultsView: View {
             if let level, let outcome {
                 Section {
                     VStack(spacing: 8) {
-                        Text(piece.map { "Evaluación final · \($0.title)" } ?? Level.label(level)).font(.headline)
+                        Text(Level.label(level)).font(.headline)
                         if let stars = outcome.stars {
                             StarsView(count: stars, size: 34)
-                            Text(stars > 0 ? (piece != nil ? "¡Evaluación aprobada!" : "¡Práctica superada!") : "Aún no")
+                            Text(stars > 0 ? "¡Lección superada!" : "Aún no")
                                 .font(.title3.bold())
                         }
                         if let unlocked = outcome.unlocked {
@@ -588,7 +616,7 @@ struct ResultsView: View {
                 }
                 if level != nil {
                     Button { dismiss() } label: {
-                        Label("Volver a las unidades", systemImage: "map")
+                        Label("Volver al camino", systemImage: "map")
                             .frame(maxWidth: .infinity)
                     }
                 }

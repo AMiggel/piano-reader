@@ -17,6 +17,8 @@ struct RhythmStaffView: View {
     var percussion = false
     /// Indicación de tempo arriba a la izquierda, p. ej. ("Allegro", "♩ = 132").
     var tempo: (mark: String, bpm: String)? = nil
+    /// Sin cifra de compás (tarjetas de teoría).
+    var hideMeter = false
 
     private let sp: CGFloat = 13 // espacio entre líneas
     private let ink = Color.black
@@ -175,10 +177,12 @@ struct RhythmStaffView: View {
                 ctx.draw(text.foregroundColor(ink), at: CGPoint(x: left + 4, y: y(8) - sp * 3), anchor: .leading)
             }
             let tsFont = Font.system(size: sp * 2.1, weight: .heavy, design: .serif)
-            ctx.draw(Text(exercise.meter.numerator).font(tsFont).foregroundColor(ink),
-                     at: CGPoint(x: left + 56 + keyWidth, y: y(6)), anchor: .center)
-            ctx.draw(Text(exercise.meter.denominator).font(tsFont).foregroundColor(ink),
-                     at: CGPoint(x: left + 56 + keyWidth, y: y(2)), anchor: .center)
+            if !hideMeter {
+                ctx.draw(Text(exercise.meter.numerator).font(tsFont).foregroundColor(ink),
+                         at: CGPoint(x: left + 56 + keyWidth, y: y(6)), anchor: .center)
+                ctx.draw(Text(exercise.meter.denominator).font(tsFont).foregroundColor(ink),
+                         at: CGPoint(x: left + 56 + keyWidth, y: y(2)), anchor: .center)
+            }
 
             let xs = voice.events.map { x(layout.unitAt[$0.tick] ?? 0) }
             drawVoice(ctx, voice: voice, colors: v < colors.count ? colors[v] : [], xs: xs, y: y)

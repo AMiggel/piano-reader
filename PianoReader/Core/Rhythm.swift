@@ -1,20 +1,21 @@
 import Foundation
 
 enum RhythmFeature: String, CaseIterable, Identifiable, Codable {
-    case long, eighths, sixteenths, dotted, saltillo, triplets, rests, ties, slurs
+    case long, eighths, sixteenths, dotted, saltillo, triplets, rests, ties, slurs, syncopation
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .long: "Blancas y redondas"
-        case .eighths: "Corcheas"
-        case .sixteenths: "Semicorcheas"
+        case .long: "\(FigureNaming.current.plural(.half)) y \(FigureNaming.current.plural(.whole).lowercased())"
+        case .eighths: FigureNaming.current.plural(.eighth)
+        case .sixteenths: FigureNaming.current.plural(.sixteenth)
         case .dotted: "Puntillo"
         case .saltillo: "Saltillo"
         case .triplets: "Tresillos"
         case .rests: "Silencios"
         case .ties: "Ligaduras de prolongación"
         case .slurs: "Ligaduras de expresión (legato)"
+        case .syncopation: "Síncopas"
         }
     }
 }
@@ -60,11 +61,20 @@ struct RhythmCell {
         func n(_ v: NoteValue, dot: Bool = false, tri: Bool = false) -> CellItem {
             CellItem(value: v, dotted: dot, triplet: tri)
         }
-        func r(_ v: NoteValue) -> CellItem { CellItem(value: v, rest: true) }
+        func r(_ v: NoteValue, dot: Bool = false, tri: Bool = false) -> CellItem {
+            CellItem(value: v, dotted: dot, triplet: tri, rest: true)
+        }
+
+        if meter.isIrregular {
+            // 5/8 y 7/8: se llenan grupo a grupo con células de 2 y de 3 corcheas.
+            return library(for: .fourFour).filter { $0.ticks == 48 } + library(for: .sixEight).filter { $0.ticks == 72 }
+        }
 
         if meter.isCompound {
             return [
                 RhythmCell(items: [n(.quarter, dot: true)], requires: []),
+                RhythmCell(items: [r(.quarter, dot: true)], requires: [.rests]),
+                RhythmCell(items: [n(.quarter), r(.eighth)], requires: [.eighths, .rests]),
                 RhythmCell(items: [n(.quarter), n(.eighth)], requires: [.eighths]),
                 RhythmCell(items: [n(.eighth), n(.quarter)], requires: [.eighths]),
                 RhythmCell(items: [n(.eighth), n(.eighth), n(.eighth)], requires: [.eighths]),
@@ -88,15 +98,26 @@ struct RhythmCell {
             RhythmCell(items: [n(.sixteenth), n(.sixteenth), n(.eighth)], requires: [.eighths, .sixteenths]),
             RhythmCell(items: [n(.eighth, dot: true), n(.sixteenth)], requires: [.saltillo]),
             RhythmCell(items: [n(.eighth, tri: true), n(.eighth, tri: true), n(.eighth, tri: true)], requires: [.triplets]),
+            RhythmCell(items: [n(.eighth, tri: true), r(.eighth, tri: true), n(.eighth, tri: true)], requires: [.triplets, .rests]),
+            RhythmCell(items: [r(.sixteenth), n(.sixteenth), n(.sixteenth), n(.sixteenth)], requires: [.sixteenths, .rests]),
             RhythmCell(items: [n(.half)], requires: [.long]),
-            RhythmCell(items: [r(.half)], requires: [.long, .rests]),
             RhythmCell(items: [n(.quarter, dot: true), n(.eighth)], requires: [.dotted]),
+            RhythmCell(items: [n(.eighth), n(.quarter), n(.eighth)], requires: [.syncopation]),
+            RhythmCell(items: [n(.quarter, tri: true), n(.quarter, tri: true), n(.quarter, tri: true)], requires: [.triplets, .long]),
         ]
+        // Silencio de blanca solo donde marca media parte del compás (nunca en 3/4).
+        if meter.measureTicks % 96 == 0 {
+            cells.append(RhythmCell(items: [r(.half)], requires: [.long, .rests]))
+        }
         if meter.measureTicks >= 144 {
+            // Blanca con puntillo: llega con las corcheas (R3) o con el puntillo.
+            cells.append(RhythmCell(items: [n(.half, dot: true)], requires: [.long, .eighths]))
             cells.append(RhythmCell(items: [n(.half, dot: true)], requires: [.long, .dotted]))
         }
         if meter.measureTicks >= 192 {
             cells.append(RhythmCell(items: [n(.whole)], requires: [.long]))
+        }
+        if meter.measureTicks == 192 {
             cells.append(RhythmCell(items: [r(.whole)], requires: [.long, .rests]))
         }
         return cells
@@ -190,10 +211,14 @@ struct RhythmGenerator {
     private func build() -> RhythmExercise {
         if settings.rhythmOnly { return buildRhythm() }
         let key = settings.pickKey()
-        let measures = min(max(settings.rhythmMeasures, 1), 2)
+        let measures = min(max(settings.rhythmMeasures, 1), 8)
         let features = settings.rhythmFeatures
         let plan = HarmonyPlan.make(meter: settings.meter, measures: measures)
         let voices: [Voice]
+        if settings.clef == .both && settings.handsAlternate {
+            return RhythmExercise(key: key, meter: settings.meter, measures: measures,
+                                  voices: alternateHands(features: features, key: key, measures: measures, plan: plan))
+        }
         switch settings.clef {
         case .treble:
             voices = [voice(.treble, features: features, key: key, measures: measures, plan: plan)]
@@ -204,8 +229,10 @@ struct RhythmGenerator {
                 : [voice(.bass, features: features, key: key, measures: measures, plan: plan)]
         case .both:
             // Como en Czerny: la derecha lleva la melodía y la izquierda la acompaña con la misma armonía.
+            // Solapamiento de claves: a veces la melodía va en la zona central (G3–F4, con líneas adicionales abajo).
+            let overlap = settings.clefOverlap && Double.random(in: 0..<1) < 0.35
             voices = [
-                voice(.treble, features: features, key: key, measures: measures, plan: plan),
+                voice(.treble, features: features, key: key, measures: measures, plan: plan, range: overlap ? 25...31 : nil),
                 accompaniment(key: key, plan: plan, meter: settings.meter, measures: measures, features: features),
             ]
         }
@@ -215,7 +242,7 @@ struct RhythmGenerator {
     /// Solo ritmo: una voz en una línea, todas las figuras a la misma altura y sin ligaduras de expresión.
     private func buildRhythm() -> RhythmExercise {
         let key = KeySignature(fifths: 0)
-        let measures = min(max(settings.rhythmMeasures, 1), 2)
+        let measures = min(max(settings.rhythmMeasures, 1), 8)
         let features = settings.rhythmFeatures.subtracting([.slurs])
         let plan = HarmonyPlan.make(meter: settings.meter, measures: measures)
         let melody = voice(.treble, features: features, key: key, measures: measures, plan: plan)
@@ -239,14 +266,21 @@ struct RhythmGenerator {
 
         for measure in 0..<measures {
             var pos = 0
+            // Irregulares: los límites de los grupos (3+2, 2+2+3) no se cruzan.
+            let groupEnds: [Int] = meter.groups.map { groups in
+                groups.indices.map { groups[0...$0].reduce(0, +) }
+            } ?? [meter.measureTicks]
             while pos < meter.measureTicks {
+                let limit = groupEnds.first { $0 > pos } ?? meter.measureTicks
                 let fits = library.filter { cell in
-                    guard pos + cell.ticks <= meter.measureTicks else { return false }
+                    guard pos + cell.ticks <= limit else { return false }
+                    if meter.isIrregular { return pos + cell.ticks == limit || cell.ticks == 48 }
                     if meter.measureTicks % 96 == 0 && cell.ticks == 2 * beat { return pos % (2 * beat) == 0 }
                     return true
                 }
                 let pool = fits.flatMap { Array(repeating: $0, count: $0.hasRest ? 1 : 2) }
-                let cell = pool.randomElement() ?? RhythmCell(items: [CellItem(value: .quarter)], requires: [])
+                let filler = limit - pos >= 48 ? CellItem(value: .quarter) : CellItem(value: limit - pos >= 24 ? .eighth : .sixteenth)
+                let cell = pool.randomElement() ?? RhythmCell(items: [filler], requires: [])
 
                 var run: [Int] = []
                 func flushBeams() {
@@ -275,16 +309,21 @@ struct RhythmGenerator {
             }
         }
 
-        // Alturas al estilo de Czerny Op. 599: notas del acorde en los tiempos, pasos entre ellos,
-        // dentro de la posición de la mano, y cierre en la tónica.
+        // Silencios bien escritos: compás vacío = redonda; sin silencio de blanca en 3/4 ni en los tiempos 2–3.
+        events = Self.normalizeRests(events, meter: meter)
+
+        // Alturas: notas del acorde en los tiempos, pasos entre ellos, dentro de la posición de la mano,
+        // y cierre en la tónica.
         assignMelody(&events, clef: clef, key: key, plan: plan, meter: meter, range: range)
 
-        // Ligaduras de prolongación (notas sueltas): entre células, cruzando tiempos o la barra.
+        // Ligaduras de prolongación: solo donde una figura sola no sirve (cruzando la barra o la mitad del 4/4).
         if features.contains(.ties) {
             var count = 0
             for i in events.indices.dropLast() where count < 2 {
                 let a = events[i], b = events[i + 1]
+                let center = meter.measureTicks % 96 == 0 && b.tick % meter.measureTicks == meter.measureTicks / 2
                 guard a.notes.count == 1, b.notes.count == 1, b.cellStart, !a.tiedFromPrevious,
+                      a.measure != b.measure || center,
                       Double.random(in: 0..<1) < 0.5 else { continue }
                 events[i].tiedToNext = true
                 events[i + 1].tiedFromPrevious = true
@@ -313,5 +352,103 @@ struct RhythmGenerator {
         }
 
         return Voice(clef: clef, events: events, slurs: slurs)
+    }
+
+    /// Manos alternadas: el mismo ritmo, y cada célula (1 o 2 seguidas) la toca una sola mano;
+    /// la otra calla con silencios bien escritos.
+    private func alternateHands(features: Set<RhythmFeature>, key: KeySignature, measures: Int,
+                                plan: HarmonyPlan) -> [Voice] {
+        let meter = settings.meter
+        let melody = voice(.treble, features: features.subtracting([.slurs, .ties]), key: key,
+                           measures: measures, plan: plan)
+        var low = melody.events
+        assignMelody(&low, clef: .bass, key: key, plan: plan, meter: meter, range: nil)
+
+        var cells: [[Int]] = []
+        for i in melody.events.indices {
+            if melody.events[i].cellStart || cells.isEmpty { cells.append([i]) } else { cells[cells.count - 1].append(i) }
+        }
+        var hands: [Bool] = [] // true = derecha
+        var right = Bool.random()
+        while hands.count < cells.count {
+            hands += Array(repeating: right, count: min(Int.random(in: 1...2), cells.count - hands.count))
+            right.toggle()
+        }
+        if hands.count > 1 && Set(hands).count == 1 { hands[hands.count - 1].toggle() }
+
+        var rh: [RhythmEvent] = []
+        var lh: [RhythmEvent] = []
+        for (c, members) in cells.enumerated() {
+            for i in members {
+                let up = melody.events[i]
+                let silent = RhythmEvent(tick: up.tick,
+                                         item: CellItem(value: up.item.value, dotted: up.item.dotted,
+                                                        triplet: up.item.triplet, rest: true),
+                                         measure: up.measure, cellStart: up.cellStart, tupletGroup: up.tupletGroup)
+                rh.append(hands[c] ? up : silent)
+                lh.append(hands[c] ? silent : low[i])
+            }
+        }
+        return [Voice(clef: .treble, events: Self.normalizeRests(rh, meter: meter), slurs: []),
+                Voice(clef: .bass, events: Self.normalizeRests(lh, meter: meter), slurs: [])]
+    }
+
+    /// Junta silencios seguidos y los escribe según las reglas de grabado (ABRSM):
+    /// compás vacío = silencio de redonda; silencio de blanca solo en la mitad de 4/4, 2/2 o 3/2 (nunca en 3/4
+    /// ni sobre los tiempos 2–3); en compases simples, sin silencios con puntillo; en compuestos, ♩. por pulso.
+    static func normalizeRests(_ events: [RhythmEvent], meter: Meter) -> [RhythmEvent] {
+        let m = meter.measureTicks
+        var result: [RhythmEvent] = []
+        var span: (start: Int, end: Int)?
+        func flush() {
+            guard let s = span else { return }
+            span = nil
+            result += restEvents(from: s.start, to: s.end, meter: meter)
+        }
+        for e in events {
+            guard e.isRest && !e.item.triplet else {
+                flush()
+                result.append(e)
+                continue
+            }
+            let length = e.item.value == .whole ? m - e.tick % m : e.item.ticks
+            if let s = span, s.end == e.tick, s.start / m == e.tick / m {
+                span = (s.start, e.tick + length)
+            } else {
+                flush()
+                span = (e.tick, e.tick + length)
+            }
+        }
+        flush()
+        return result
+    }
+
+    private static func restEvents(from start: Int, to end: Int, meter: Meter) -> [RhythmEvent] {
+        let m = meter.measureTicks
+        let measure = start / m
+        if start % m == 0 && end - start >= m {
+            return [RhythmEvent(tick: start, item: CellItem(value: .whole, rest: true), measure: measure, cellStart: true)]
+        }
+        var out: [RhythmEvent] = []
+        var t = start
+        while t < end {
+            let p = t % m
+            let left = end - t
+            let item: CellItem
+            if meter.isCompound && p % 72 == 0 && left >= 72 {
+                item = CellItem(value: .quarter, dotted: true, rest: true)
+            } else if !meter.isCompound && !meter.isIrregular && m % 96 == 0 && p % 96 == 0 && left >= 96 {
+                item = CellItem(value: .half, rest: true)
+            } else if p % 48 == 0 && left >= 48 && (!meter.isCompound || p % 72 + 48 <= 72) {
+                item = CellItem(value: .quarter, rest: true)
+            } else if p % 24 == 0 && left >= 24 {
+                item = CellItem(value: .eighth, rest: true)
+            } else {
+                item = CellItem(value: .sixteenth, rest: true)
+            }
+            out.append(RhythmEvent(tick: t, item: item, measure: measure, cellStart: true))
+            t += item.ticks
+        }
+        return out
     }
 }

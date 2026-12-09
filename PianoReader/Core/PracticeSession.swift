@@ -61,6 +61,9 @@ struct PracticeResult: Identifiable {
     let timed: Bool
     /// Segundos por nota/acorde (sin metrónomo).
     let secondsPerNote: TimeInterval?
+    /// Puntos conseguidos y posibles en este ejercicio (sin racha ni pistas), para el % de la sesión.
+    var earned: Double = 0
+    var possible: Double = 0
 
     var clean: Bool { errors == 0 && judgments.allSatisfy(\.isClean) }
     var onTime: Int { judgments.filter(\.isClean).count }
@@ -100,7 +103,10 @@ final class PracticeSession {
     @ObservationIgnored private var generator: RhythmGenerator
     /// Obra completa en tramos (evaluación final).
     private let script: [RhythmExercise]?
-    @ObservationIgnored private var scriptIndex = 0
+    /// Tramo de la obra (o paso de la llave tonal) que toca ahora.
+    private(set) var scriptIndex = 0
+    /// Hasta cuándo (systemUptime) se mira el ejercicio nuevo antes de la cuenta.
+    private(set) var scanEnd: TimeInterval?
     var isExam: Bool { script != nil }
 
     private(set) var exercise: RhythmExercise
@@ -164,9 +170,22 @@ final class PracticeSession {
         onsets = Self.buildOnsets(exercise, settings, bpm: settings.bpm)
         onsetOf = Self.index(onsets, exercise)
         resetAttempt()
+        startScan()
     }
 
     var isFinished: Bool { finishedAt != nil }
+
+    /// Ejercicio nuevo con tiempo de lectura: el metrónomo sigue, la cuenta empieza al acabar.
+    private func startScan() {
+        guard settings.scanSeconds > 0, metronomeOn else { scanEnd = nil; return }
+        scanEnd = Self.now() + Double(settings.scanSeconds)
+        t0 = nil
+    }
+
+    func scanRemaining(now: TimeInterval) -> Int? {
+        guard let scanEnd, now < scanEnd else { return nil }
+        return Int((scanEnd - now).rounded(.up))
+    }
     /// Proporción de notas (momentos) tocadas bien en toda la sesión.
     var noteAccuracy: Double {
         let all = results.flatMap { $0.judgments }
@@ -249,7 +268,7 @@ final class PracticeSession {
         guard script == nil else { return }
         let before = settings.meter
         settings.pickMeter()
-        if !settings.tempoMarks.isEmpty {
+        if settings.variableTempo {
             settings.pickTempo()
             bpm = settings.bpm
         }
@@ -344,6 +363,10 @@ final class PracticeSession {
 
     func beat(at time: TimeInterval) {
         guard metronomeOn, !isFinished, demoStart == nil else { return }
+        if let scanEnd {
+            if time < scanEnd { return }
+            self.scanEnd = nil
+        }
         guard let t0 else {
             self.t0 = time + countInDuration
             return
@@ -359,7 +382,7 @@ final class PracticeSession {
             finishTimedAttempt()
             guard !isFinished else { return }
             // Otro compás u otro tempo: la vista reinicia el metrónomo y su primer clic arranca la cuenta.
-            self.t0 = settings.meter == meter && bpm == tempo ? time + countInDuration : nil
+            self.t0 = scanEnd == nil && settings.meter == meter && bpm == tempo ? time + countInDuration : nil
         } else {
             markMisses(now: time)
         }
@@ -395,10 +418,21 @@ final class PracticeSession {
         t0 = nil
         pickSessionMeterAndTempo()
         load(nextExercise())
-
+        startScan()
     }
 
     // MARK: - Con metrónomo
+
+    /// Proporción de puntos conseguidos sobre los posibles en toda la sesión (0…1): da las estrellas.
+    var pointsRatio: Double {
+        let possible = results.reduce(0) { $0 + $1.possible }
+        return possible > 0 ? results.reduce(0) { $0 + $1.earned } / possible : 0
+    }
+
+    /// Tolerancias (segundos): Grados 1–2 más amplias (también Bluetooth MIDI), del 3 en adelante más justas.
+    private var tolerance: (perfect: Double, good: Double, window: Double) {
+        settings.grade >= 3 ? (0.06, 0.125, 0.24) : (0.075, 0.15, 0.28)
+    }
 
     /// Cierra el tramo actual de la obra y empieza el siguiente justo donde terminó.
     private func advanceScript() {
@@ -426,7 +460,7 @@ final class PracticeSession {
         }) else {
             errors += 1
             let repeatedTie = holds.contains { $0.key == k && onsets[$0.value].tiedKeys.contains(k) }
-            say(repeatedTie ? "Nota ligada: no se vuelve a tocar" : "Nota de más", .red)
+            say(repeatedTie ? "Nota ligada: no se vuelve a tocar" : "Nota de más (−3)", .red)
             return
         }
         let onset = onsets[i]
@@ -442,7 +476,8 @@ final class PracticeSession {
         if chord.keys == onset.keys {
             pending[i] = nil
             let d = chord.first - onset.time
-            let judgment: Judgment = abs(d) <= 0.06 ? .perfect : abs(d) <= 0.13 ? .good : (d < 0 ? .early : .late)
+            let judgment: Judgment = abs(d) <= tolerance.perfect ? .perfect
+                : abs(d) <= tolerance.good ? .good : (d < 0 ? .early : .late)
             judgments[i] = judgment
             say(judgment.label, judgment.color)
         } else {
@@ -484,12 +519,15 @@ final class PracticeSession {
             judgments[i] = .miss
         }
         var value = 0.0
+        var possible = 0.0
         for (i, onset) in onsets.enumerated() {
             value += Double((judgments[i] ?? .miss).points * onset.keys.count)
+            possible += Double(10 * onset.keys.count)
         }
-        value = max(0, value - Double(errors * 5))
+        value = max(0, value - Double(errors * 3)) // cada nota de más resta 3
+        let earned = value
         value *= min(max(Double(bpm) / 80, 0.75), 2)
-        record(points: value, timed: true, secondsPerNote: nil)
+        record(points: value, timed: true, secondsPerNote: nil, earned: earned, possible: possible)
 
         let result = results[results.count - 1]
         let repeating = settings.repeatOnFail && !result.clean
@@ -505,6 +543,7 @@ final class PracticeSession {
         } else {
             attempt = 1
             load(nextExercise())
+            startScan()
         }
     }
 
@@ -542,11 +581,14 @@ final class PracticeSession {
         let seconds = Date().timeIntervalSince(exerciseStart)
         let perNote = seconds / Double(max(onsets.count, 1))
         var value = 0.0
+        var possible = 0.0
         for (i, onset) in onsets.enumerated() {
             value += Double(10 * onset.keys.count) * max(0.2, 1 - 0.3 * Double(onsetErrors[i]))
+            possible += Double(10 * onset.keys.count)
         }
+        let earned = value
         value *= perNote < 1.5 ? 1.5 : perNote < 3 ? 1.25 : 1
-        record(points: value, timed: false, secondsPerNote: perNote)
+        record(points: value, timed: false, secondsPerNote: perNote, earned: earned, possible: possible)
 
         let result = results[results.count - 1]
         say(result.clean ? "¡Perfecto! +\(result.points)" : "Completado · +\(result.points)", result.clean ? .green : .orange)
@@ -571,13 +613,14 @@ final class PracticeSession {
 
     // MARK: - Común
 
-    private func record(points raw: Double, timed: Bool, secondsPerNote: TimeInterval?) {
+    private func record(points raw: Double, timed: Bool, secondsPerNote: TimeInterval?,
+                        earned: Double = 0, possible: Double = 0) {
         var value = raw * Double(multiplier)
         if hintUsed { value *= 0.5 }
         let list = onsets.indices.map { judgments[$0] ?? .miss }
         let result = PracticeResult(exercise: exercise, judgments: list, errors: errors,
                                     points: Int(value.rounded()), usedHint: hintUsed, attempt: attempt,
-                                    timed: timed, secondsPerNote: secondsPerNote)
+                                    timed: timed, secondsPerNote: secondsPerNote, earned: earned, possible: possible)
         results.append(result)
         score += result.points
         if result.clean {
@@ -635,6 +678,7 @@ final class PracticeSession {
 
     private static func buildOnsets(_ exercise: RhythmExercise, _ settings: PracticeSettings, bpm: Int) -> [Onset] {
         let secondsPerTick = 60 / Double(bpm) / Double(settings.meter.ticksPerClick)
+        let maxWindow = settings.grade >= 3 ? 0.24 : 0.28
 
         struct Part {
             let ref: EventRef
@@ -668,7 +712,7 @@ final class PracticeSession {
             let time = Double(start) * secondsPerTick
             let prevGap = k > 0 ? time - Double(starts[k - 1]) * secondsPerTick : 10
             let nextGap = k < starts.count - 1 ? Double(starts[k + 1]) * secondsPerTick - time : 10
-            let window = min(0.3, max(0.1, 0.45 * min(prevGap, nextGap)))
+            let window = min(maxWindow, max(0.1, 0.45 * min(prevGap, nextGap)))
 
             var notes: [(midi: Int, duration: TimeInterval)] = []
             var minRelease: [Int: TimeInterval] = [:]
@@ -679,10 +723,12 @@ final class PracticeSession {
                 for midi in part.midis {
                     let pk = key(midi, settings)
                     notes.append((midi: midi, duration: length))
-                    // Margen: basta con mantener la mitad de la figura (menos 0,1 s); en legato, casi hasta la siguiente.
-                    let release = part.slurred ? time + length - 0.15 : time + max(0, length * 0.5 - 0.1)
+                    // Mantener: 50% en figuras de hasta un pulso, 75% en las de dos pulsos o más;
+                    // en legato, hasta 0,12 s antes de la siguiente.
+                    let long = part.ticks >= 2 * settings.meter.ticksPerClick
+                    let release = part.slurred ? time + length - 0.12 : time + length * (long ? 0.75 : 0.5)
                     // Solo ritmo: negras y corcheas valen con un toque; se mantienen las de dos tiempos o más.
-                    let mustHold = !settings.rhythmOnly || part.ticks >= 2 * settings.meter.beatTicks
+                    let mustHold = !settings.rhythmOnly || long
                     if mustHold { minRelease[pk] = min(minRelease[pk] ?? release, release) }
 
                     if part.slurred { slurredKeys.insert(pk) }

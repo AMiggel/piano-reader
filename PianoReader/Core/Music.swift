@@ -30,11 +30,32 @@ enum Accidental: Int, Codable {
     }
 }
 
-/// Armadura: `fifths` > 0 sostenidos, < 0 bemoles (−7…7).
+/// Tonalidad: armadura (`fifths` > 0 sostenidos, < 0 bemoles, −7…7) y modo. En menor se usa la escala
+/// menor armónica: el 7.º grado (sensible) sube un semitono con alteración accidental.
 struct KeySignature: Hashable {
     let fifths: Int
+    var minor = false
 
-    static let all = (-7...7).map(KeySignature.init(fifths:))
+    static let all = (-7...7).map { KeySignature(fifths: $0) }
+    /// Menores sin doble sostenido en la sensible (hasta 4♯).
+    static let minorFifths = -7...4
+
+    /// Nombre de la tonalidad: "Sol mayor", "La menor".
+    var name: String { minor ? "\(minorName) menor" : "\(majorName) mayor" }
+    /// Corto: "Sol M", "La m".
+    var shortName: String { minor ? "\(minorName) m" : "\(majorName) M" }
+
+    /// Letra de la tónica (0 = C … 6 = B).
+    var tonicLetter: Int { (((fifths * 4) % 7 + 7) % 7 + (minor ? 5 : 0)) % 7 }
+
+    /// La sensible elevada de la menor armónica (nil en mayor).
+    var raisedLeadingTone: (letter: Letter, accidental: Accidental)? {
+        guard minor else { return nil }
+        let letter = Letter(rawValue: (tonicLetter + 6) % 7)!
+        let raised = accidental(for: letter).rawValue + 1
+        guard raised <= 1, let acc = Accidental(rawValue: raised) else { return nil }
+        return (letter, acc)
+    }
     private static let sharpOrder: [Letter] = [.f, .c, .g, .d, .a, .e, .b]
     private static let flatOrder: [Letter] = [.b, .e, .a, .d, .g, .c, .f]
 
@@ -64,9 +85,13 @@ struct KeySignature: Hashable {
         return treble.prefix(abs(fifths)).map { $0 + offset }
     }
 
-    /// Nota de la tonalidad en esa posición (sin signo escrito).
+    /// Nota de la tonalidad en esa posición (en menor, con la sensible elevada).
     func note(_ diatonic: Int) -> Note {
-        Note(diatonic: diatonic, accidental: accidental(for: Letter(rawValue: diatonic % 7)!))
+        let letter = Letter(rawValue: diatonic % 7)!
+        if let leading = raisedLeadingTone, leading.letter == letter {
+            return Note(diatonic: diatonic, accidental: leading.accidental)
+        }
+        return Note(diatonic: diatonic, accidental: accidental(for: letter))
     }
 
     /// Alteración accidental (♯ ♭ ♮) que se aparta de la armadura, sin dobles ni E♯/B♯/C♭/F♭ fuera de la armadura.
@@ -85,6 +110,9 @@ struct KeySignature: Hashable {
         var choice: (Letter, Accidental)?
         for letter in Letter.allCases where (letter.semitone + accidental(for: letter).rawValue + 12) % 12 == pc {
             choice = (letter, accidental(for: letter))
+        }
+        if let leading = raisedLeadingTone, (leading.letter.semitone + leading.accidental.rawValue + 12) % 12 == pc {
+            choice = (leading.letter, leading.accidental)
         }
         if choice == nil, let letter = Letter.allCases.first(where: { $0.semitone == pc }) {
             choice = (letter, .natural)

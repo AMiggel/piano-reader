@@ -1,38 +1,33 @@
 import SwiftUI
 
-/// Mapa de niveles: se empieza por el 1 y cada nivel con al menos una estrella desbloquea el siguiente.
-/// Todo lo demás (piano, práctica libre, ajustes, récords) está en el botón de configuración.
+/// Camino de 8 grados: ritmo (R), llaves tonales (T), teoría (Q), lectura (L) y examen de grado (E).
+/// Cada lección aprobada abre la siguiente. Debajo del encabezado: entrenamiento libre por grado y repertorio.
 struct HomeView: View {
     @Environment(MIDIManager.self) private var midi
     @Environment(SettingsStore.self) private var store
     @Environment(ProgressStore.self) private var progress
     @State private var selected: Level?
     @State private var showConfig = false
-    /// Lo que se abre cuando se cierra la hoja (nivel o práctica libre).
+    /// Lo que se abre cuando se cierra la hoja.
     @State private var pending: Start?
     @State private var started: Start?
-    /// Un solo camino, de Principiante a Avanzado: no hay que elegir qué practicar.
+    /// Sin piano: solo ritmo y teoría (hasta el grado actual).
+    @State private var withoutPiano = false
+    @State private var trainingGrade: Int?
+
     private var levels: [Level] { Level.ordered }
     private var currentNumber: Int { progress.currentLevel }
+    private var grade: Int { trainingGrade ?? progress.currentGrade }
 
     struct Start: Identifiable, Hashable {
+        enum Kind: Hashable {
+            case node(Int)
+            case training(NodeKind, Int)
+            case custom
+            case piece(Int)
+        }
         let id = UUID()
-        let level: Int?
-        var exam = false
-        /// Práctica libre o de ritmo con la dificultad elegida.
-        var practice: Difficulty? = nil
-        var rhythm = false
-        /// Principiante: esta sesión con la mano izquierda (se alterna).
-        var leftHand = false
-    }
-
-    /// Qué práctica pidió la dificultad (lectura o ritmo).
-    @State private var askDifficulty: PracticeKind?
-
-    enum PracticeKind: Identifiable {
-        case reading, rhythm
-        var id: Self { self }
-        var title: String { self == .reading ? "Práctica libre" : "Práctica de ritmo" }
+        let kind: Kind
     }
 
     var body: some View {
@@ -42,10 +37,10 @@ struct HomeView: View {
                     VStack(spacing: 0) {
                         header
                             .padding(.bottom, 24)
-                        ForEach(Array(levels.enumerated()), id: \.element.id) { index, level in
+                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, level in
                             if index > 0 { connector(from: index - 1, to: index) }
-                            if index == 0 || levels[index - 1].difficulty != level.difficulty {
-                                tierHeader(level.difficulty)
+                            if index == 0 || visible[index - 1].grade != level.grade {
+                                gradeHeader(level.grade)
                             }
                             node(level, index: index)
                                 .id(level.number)
@@ -71,38 +66,83 @@ struct HomeView: View {
                 }
             }
             .navigationDestination(item: $started) { start in
-                if let difficulty = start.practice {
-                    PracticeView(settings: start.rhythm ? difficulty.rhythmSettings(from: store.settings)
-                                                        : difficulty.readingSettings(from: store.settings, leftHand: start.leftHand))
-                        .id(start.id)
-                } else if let number = start.level, let level = Level.number(number) {
-                    PracticeView(settings: level.settings(from: store.settings), level: number,
-                                 piece: start.exam ? level.pieceData : nil)
-                        .id(start.id)
-                } else {
-                    PracticeView(settings: store.settings)
-                        .id(start.id)
-                }
+                destination(start).id(start.id)
             }
             .sheet(item: $selected, onDismiss: launchPending) { level in
-                LevelSheet(level: level) { exam in
-                    pending = Start(level: level.number, exam: exam)
+                LevelSheet(level: level, open: isOpen(level)) {
+                    pending = Start(kind: .node(level.number))
                     selected = nil
                 }
                 .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $showConfig, onDismiss: launchPending) {
                 ConfigView {
-                    pending = Start(level: nil)
+                    pending = Start(kind: .custom)
                     showConfig = false
                 }
             }
         }
     }
 
-    /// Con la práctica aprobada y la obra pendiente, lo siguiente es la evaluación.
-    private func examNext(_ level: Int) -> Bool {
-        progress.hasExam(level) && progress.isExamUnlocked(level) && progress.examStars(for: level) == 0
+    /// Lecciones del camino (o solo ritmo y teoría hasta el grado actual, sin piano).
+    private var visible: [Level] {
+        guard withoutPiano else { return levels }
+        return levels.filter { $0.kind.worksWithoutPiano && $0.grade <= progress.currentGrade }
+    }
+
+    /// Sin piano, el ritmo y la teoría hasta el grado actual se pueden hacer aunque falte lo de piano.
+    private func isOpen(_ level: Level) -> Bool {
+        progress.isUnlocked(level.number)
+            || (withoutPiano && level.kind.worksWithoutPiano && level.grade <= progress.currentGrade)
+    }
+
+    @ViewBuilder
+    private func destination(_ start: Start) -> some View {
+        switch start.kind {
+        case .node(let number):
+            if let level = Level.number(number) {
+                switch level.kind {
+                case .reading, .rhythm:
+                    PracticeView(settings: level.settings(from: store.settings), level: number)
+                case .key:
+                    PracticeView(settings: level.settings(from: store.settings), level: number,
+                                 steps: KeyLessons.steps(for: level))
+                case .quiz:
+                    QuizView(grade: level.grade, level: number)
+                case .exam:
+                    ExamView(level: level)
+                }
+            }
+        case .training(let kind, let grade):
+            if kind == .quiz {
+                QuizView(grade: grade)
+            } else if let level = Level.training(kind, grade: grade) {
+                PracticeView(settings: level.settings(from: store.settings))
+            }
+        case .custom:
+            PracticeView(settings: store.settings)
+        case .piece(let number):
+            if let piece = Piece.number(number) {
+                PracticeView(settings: Self.pieceSettings(piece, from: store.settings), piece: piece)
+            }
+        }
+    }
+
+    /// Repertorio libre: la obra a 60, con las dos manos.
+    static func pieceSettings(_ piece: Piece, from base: PracticeSettings) -> PracticeSettings {
+        var settings = base
+        settings.level = 0
+        settings.clef = .both
+        settings.exactOctave = true
+        settings.metronome = true
+        settings.bpm = 60
+        settings.bpmRange = nil
+        settings.compoundBpmRange = nil
+        settings.tempoMarks = []
+        settings.scanSeconds = 0
+        settings.namesFirst = 0
+        settings.rhythmOnly = false
+        return settings
     }
 
     private func launchPending() {
@@ -111,11 +151,16 @@ struct HomeView: View {
         started = pending
     }
 
-    // MARK: - Partes
+    private func go(_ kind: Start.Kind) {
+        pending = nil
+        started = Start(kind: kind)
+    }
+
+    // MARK: - Encabezado
 
     private var header: some View {
         let current = Level.number(currentNumber) ?? levels[0]
-        return VStack(spacing: 10) {
+        return VStack(spacing: 12) {
             HStack {
                 Label("\(progress.totalStars)/\(progress.maxStars)", systemImage: "star.fill")
                     .foregroundStyle(.yellow)
@@ -127,15 +172,12 @@ struct HomeView: View {
                     .lineLimit(1)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(current.difficulty.name) · \(current.label)").font(.caption.bold()).foregroundStyle(.white.opacity(0.8))
-                Text(current.title).font(.title2.bold()).foregroundStyle(.white)
+                Text(current.gradeInfo?.title ?? "").font(.caption.bold()).foregroundStyle(.white.opacity(0.8))
+                Label("\(current.code) · \(current.title)", systemImage: current.kind.icon)
+                    .font(.title3.bold()).foregroundStyle(.white)
                 Text(current.summary).font(.caption).foregroundStyle(.white.opacity(0.85))
-                Button {
-                    pending = nil
-                    started = Start(level: current.number, exam: examNext(current.number))
-                } label: {
-                    Label(examNext(current.number) ? "Evaluación final" : "Continuar",
-                          systemImage: examNext(current.number) ? "music.note.list" : "play.fill")
+                Button { go(.node(current.number)) } label: {
+                    Label("Continuar", systemImage: "play.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -151,54 +193,82 @@ struct HomeView: View {
                 in: RoundedRectangle(cornerRadius: 20)
             )
 
-            // Practicar sin seguir el camino: solo se elige la dificultad.
+            training
+
             HStack(spacing: 12) {
-                practiceCard(.reading, icon: "music.note", detail: "Lectura de notas")
-                practiceCard(.rhythm, icon: "metronome", detail: "Solo ritmo")
+                NavigationLink {
+                    RepertoireView { number in go(.piece(number)) }
+                } label: {
+                    card(icon: "music.note.list", title: "Repertorio", detail: "Obras para tocar")
+                }
+                .buttonStyle(.plain)
+                Button { showConfig = true } label: {
+                    card(icon: "slider.horizontal.3", title: "Personalizada", detail: "Elige tú los ajustes")
+                }
+                .buttonStyle(.plain)
+            }
+
+            if midi.sources.isEmpty || withoutPiano {
+                Toggle(isOn: $withoutPiano) {
+                    Label("Practicar sin piano (ritmo y teoría)", systemImage: "iphone")
+                        .font(.subheadline)
+                }
+                .padding(.horizontal, 4)
             }
         }
-        .confirmationDialog(askDifficulty?.title ?? "", isPresented: Binding(
-            get: { askDifficulty != nil }, set: { if !$0 { askDifficulty = nil } }
-        ), titleVisibility: .visible, presenting: askDifficulty) { kind in
-            ForEach(Difficulty.allCases, id: \.self) { difficulty in
-                Button(difficulty.name) {
-                    pending = nil
-                    // Principiante alterna la mano en cada sesión de lectura.
-                    let left = UserDefaults.standard.bool(forKey: "beginnerLeftHand")
-                    if kind == .reading && difficulty == .beginner {
-                        UserDefaults.standard.set(!left, forKey: "beginnerLeftHand")
+    }
+
+    /// Entrenamiento: una lección del grado al azar, sin estrellas.
+    private var training: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Entrenamiento").font(.headline)
+                Spacer()
+                Menu {
+                    ForEach(Level.grades.filter { $0.number <= progress.currentGrade }) { g in
+                        Button(g.title) { trainingGrade = g.number }
                     }
-                    started = Start(level: nil, practice: difficulty, rhythm: kind == .rhythm, leftHand: left)
+                } label: {
+                    Label("Grado \(grade)", systemImage: "chevron.up.chevron.down").font(.subheadline)
                 }
             }
-            Button("Cancelar", role: .cancel) {}
-        } message: { _ in
-            Text("Elige la dificultad. Sin estrellas: es para practicar lo que quieras.")
+            HStack(spacing: 10) {
+                trainingButton(.reading, "Lectura")
+                trainingButton(.rhythm, "Ritmo")
+                trainingButton(.quiz, "Teoría")
+            }
         }
     }
 
-    private func practiceCard(_ kind: PracticeKind, icon: String, detail: String) -> some View {
-        Button { askDifficulty = kind } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: icon).font(.title2)
-                Text(kind.title).font(.subheadline.bold())
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
-            .foregroundStyle(Color.accentColor)
+    private func trainingButton(_ kind: NodeKind, _ title: String) -> some View {
+        Button { go(.training(kind, grade)) } label: {
+            card(icon: kind.icon, title: title, detail: nil)
         }
         .buttonStyle(.plain)
+        .disabled(kind != .quiz && Level.nodes(kind, grade: grade).isEmpty)
     }
 
+    private func card(icon: String, title: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon).font(.title2)
+            Text(title).font(.subheadline.bold())
+            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .foregroundStyle(Color.accentColor)
+    }
 
-    /// Rótulo de cada nivel de dificultad en el camino.
-    private func tierHeader(_ difficulty: Difficulty) -> some View {
-        HStack(spacing: 8) {
-            Text(difficulty.name.uppercased())
+    // MARK: - Camino
+
+    private func gradeHeader(_ number: Int) -> some View {
+        let info = Level.grades.first { $0.number == number }
+        return VStack(spacing: 2) {
+            Text("GRADO \(number) · \((info?.name ?? "").uppercased())")
                 .font(.subheadline.weight(.heavy))
                 .tracking(1)
+            Text(info?.keys ?? "").font(.caption)
         }
         .foregroundStyle(Color.accentColor)
         .padding(.horizontal, 16)
@@ -208,13 +278,12 @@ struct HomeView: View {
     }
 
     /// Zigzag: centro, derecha, centro, izquierda…
-
     private func xOffset(_ index: Int) -> CGFloat {
         [0, 70, 0, -70][index % 4]
     }
 
     private func connector(from a: Int, to b: Int) -> some View {
-        let unlocked = progress.isUnlocked(levels[b].number)
+        let unlocked = isOpen(visible[b])
         return VStack(spacing: 6) {
             ForEach(0..<3, id: \.self) { i in
                 Circle()
@@ -227,16 +296,17 @@ struct HomeView: View {
     }
 
     private func node(_ level: Level, index: Int) -> some View {
-        let unlocked = progress.isUnlocked(level.number)
+        let unlocked = isOpen(level)
         let stars = progress.stars(for: level.number)
         let current = level.number == currentNumber
-        let size: CGFloat = current ? 88 : 72
+        let exam = level.kind == .exam
+        let size: CGFloat = current || exam ? 88 : 72
 
         return Button { selected = level } label: {
             VStack(spacing: 6) {
                 ZStack {
                     Circle()
-                        .fill(fill(unlocked: unlocked, done: stars > 0, current: current))
+                        .fill(fill(unlocked: unlocked, done: stars > 0, current: current, exam: exam))
                         .frame(width: size, height: size)
                         .shadow(color: .black.opacity(unlocked ? 0.2 : 0), radius: 4, y: 3)
                     if current {
@@ -244,39 +314,39 @@ struct HomeView: View {
                             .stroke(Color.accentColor.opacity(0.35), lineWidth: 6)
                             .frame(width: size + 14, height: size + 14)
                     }
-                    if unlocked {
-                        Text("\(level.position)")
-                            .font(.system(size: current ? 34 : 28, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                    } else {
-                        Image(systemName: "lock.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white.opacity(0.9))
+                    VStack(spacing: 2) {
+                        Image(systemName: unlocked ? level.kind.icon : "lock.fill")
+                            .font(.title3)
+                        Text(level.code)
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
                     }
+                    .foregroundStyle(.white.opacity(unlocked ? 1 : 0.9))
                 }
-                StarsView(count: stars, size: 14)
-                    .opacity(unlocked ? 1 : 0.3)
-                if progress.hasExam(level.number) {
-                    Image(systemName: progress.examStars(for: level.number) > 0 ? "music.note.list" : "music.note")
-                        .font(.caption)
-                        .foregroundStyle(progress.examStars(for: level.number) > 0 ? Color.yellow : Color.gray.opacity(0.5))
+                if level.kind == .key {
+                    Image(systemName: stars > 0 ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(stars > 0 ? Color.green : Color.gray.opacity(0.5))
+                } else {
+                    StarsView(count: stars, size: 14)
+                        .opacity(unlocked ? 1 : 0.3)
                 }
-                Label(level.title, systemImage: level.rhythmOnly ? "metronome" : "music.note")
+                Text(level.title)
                     .font(.caption.weight(current ? .bold : .regular))
                     .foregroundStyle(unlocked ? .primary : .secondary)
                     .multilineTextAlignment(.center)
-                    .frame(width: 140)
+                    .frame(width: 150)
             }
         }
         .buttonStyle(.plain)
         .offset(x: xOffset(index))
     }
 
-    private func fill(unlocked: Bool, done: Bool, current: Bool) -> LinearGradient {
+    private func fill(unlocked: Bool, done: Bool, current: Bool, exam: Bool) -> LinearGradient {
         let colors: [Color] = if !unlocked {
             [Color.gray.opacity(0.45), Color.gray.opacity(0.6)]
         } else if done {
             [Color.green, Color.teal]
+        } else if exam {
+            [Color.orange, Color.red]
         } else {
             [Color.accentColor, Color.purple]
         }
@@ -305,21 +375,29 @@ struct StarsView: View {
     }
 }
 
-/// Detalle de una unidad: práctica y evaluación final con una obra del libro.
+/// Detalle de una lección.
 struct LevelSheet: View {
     let level: Level
-    /// true = evaluación final.
-    let onStart: (Bool) -> Void
+    let open: Bool
+    let onStart: () -> Void
     @Environment(ProgressStore.self) private var progress
 
     var body: some View {
-        let unlocked = progress.isUnlocked(level.number)
         NavigationStack {
             List {
                 Section {
                     VStack(spacing: 8) {
-                        Text(level.title).font(.title2.bold())
-                        StarsView(count: progress.stars(for: level.number), size: 26)
+                        Label(level.kind.name, systemImage: level.kind.icon)
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Text(level.title).font(.title2.bold()).multilineTextAlignment(.center)
+                        if level.kind == .key {
+                            Image(systemName: progress.isPassed(level.number) ? "checkmark.circle.fill" : "circle")
+                                .font(.title)
+                                .foregroundStyle(progress.isPassed(level.number) ? Color.green : Color.gray)
+                        } else {
+                            StarsView(count: progress.stars(for: level.number), size: 26)
+                        }
                         Text(level.summary)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -330,46 +408,16 @@ struct LevelSheet: View {
                 }
 
                 Section {
-                    if unlocked {
-                        Button { onStart(false) } label: {
-                            Label("Practicar", systemImage: "play.fill")
+                    if open {
+                        Button(action: onStart) {
+                            Label(level.kind == .exam ? "Ir al examen" : "Empezar", systemImage: "play.fill")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                         }
                     } else {
-                        Label("Termina la \((Level.previous(before: level.number)?.label ?? "").lowercased()) para desbloquearla.", systemImage: "lock.fill")
+                        Label("Termina \(Level.previous(before: level.number)?.label ?? "la anterior") para abrirla.",
+                              systemImage: "lock.fill")
                             .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Práctica")
-                } footer: {
-                    Text(ProgressStore.passText)
-                }
-
-                if let piece = level.pieceData {
-                    Section {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(piece.title).font(.headline)
-                                Text(examHands).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            StarsView(count: progress.examStars(for: level.number), size: 16)
-                        }
-                        if unlocked && progress.isExamUnlocked(level.number) {
-                            Button { onStart(true) } label: {
-                                Label("Tocar la obra completa", systemImage: "music.note.list")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                            }
-                        } else {
-                            Label("Consigue una estrella en la práctica para abrirla.", systemImage: "lock.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Evaluación final")
-                    } footer: {
-                        Text("Se toca toda la obra de corrido, de dos en dos compases. \(ProgressStore.examPassText) Aprobarla abre la unidad siguiente.")
                     }
                 }
 
@@ -378,16 +426,36 @@ struct LevelSheet: View {
                 }
             }
             .navigationTitle(level.label)
-
             .navigationBarTitleDisplayMode(.inline)
         }
     }
+}
 
-    private var examHands: String {
-        switch level.clef {
-        case .treble: "Solo la mano derecha"
-        case .bass: "Solo la mano izquierda"
-        case .both: "Las dos manos"
+/// Biblioteca de obras: se tocan de corrido con metrónomo, sin estrellas.
+struct RepertoireView: View {
+    let onPlay: (Int) -> Void
+
+    var body: some View {
+        List(Piece.library, id: \.number) { piece in
+            Button { onPlay(piece.number) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(piece.title).font(.headline)
+                        Text("\(piece.key.name) · \(piece.meter.rawValue)" + (examGrade(piece).map { " · Examen del Grado \($0)" } ?? ""))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.accentColor)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
+        .navigationTitle("Repertorio")
+    }
+
+    private func examGrade(_ piece: Piece) -> Int? {
+        Level.ordered.first { $0.piece == piece.number }?.grade
     }
 }

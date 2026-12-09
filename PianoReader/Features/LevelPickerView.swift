@@ -6,13 +6,13 @@ struct LevelPickerView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List(Level.ordered) { level in
+        List(Level.ordered.filter { $0.kind == .reading || $0.kind == .rhythm }) { level in
             Button {
                 level.apply(to: &store.settings)
                 dismiss()
             } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    Text("\(level.position)")
+                    Text(level.code)
 
                         .font(.title3.bold().monospacedDigit())
                         .frame(width: 40)
@@ -33,7 +33,7 @@ struct LevelPickerView: View {
             }
             .buttonStyle(.plain)
         }
-        .navigationTitle("Ajustes de un nivel")
+        .navigationTitle("Ajustes de una lección")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
