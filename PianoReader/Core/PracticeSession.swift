@@ -66,6 +66,8 @@ struct PracticeResult: Identifiable {
     var possible: Double = 0
 
     var clean: Bool { errors == 0 && judgments.allSatisfy(\.isClean) }
+    /// Todas a tiempo aunque alguna se soltara antes: no hace falta repetir el compás.
+    var onBeat: Bool { errors == 0 && judgments.allSatisfy { $0.isClean || $0 == .short } }
     var onTime: Int { judgments.filter(\.isClean).count }
 }
 
@@ -530,7 +532,7 @@ final class PracticeSession {
         record(points: value, timed: true, secondsPerNote: nil, earned: earned, possible: possible)
 
         let result = results[results.count - 1]
-        let repeating = settings.repeatOnFail && !result.clean
+        let repeating = settings.repeatOnFail && !result.onBeat
         if result.clean {
             say("¡Compás perfecto! +\(result.points)", .green)
         } else {
@@ -726,7 +728,9 @@ final class PracticeSession {
                     // Mantener: 50% en figuras de hasta un pulso, 75% en las de dos pulsos o más;
                     // en legato, hasta 0,12 s antes de la siguiente.
                     let long = part.ticks >= 2 * settings.meter.ticksPerClick
-                    let release = part.slurred ? time + length - 0.12 : time + length * (long ? 0.75 : 0.5)
+                    // Solo ritmo (botón o cualquier tecla): basta con mantener la mitad.
+                    let share = long && !settings.rhythmOnly ? 0.75 : 0.5
+                    let release = part.slurred ? time + length - 0.12 : time + length * share
                     // Solo ritmo: negras y corcheas valen con un toque; se mantienen las de dos tiempos o más.
                     let mustHold = !settings.rhythmOnly || long
                     if mustHold { minRelease[pk] = min(minRelease[pk] ?? release, release) }
